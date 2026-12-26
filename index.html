@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Biblioteky</title>
+<style>
+:root{--bg:#f3f6fb;--card:#fff;--text:#16213a;--line:#cfd8e8;--accent:#1f4fbf;--on:#fff;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#101522;--card:#192033;--text:#e9eefb;--line:#313b56;--accent:#8fb0ff;--on:#0c1b45}}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:600px;margin:auto;padding:16px}
+h1{font-family:Georgia,serif;border-bottom:4px double var(--accent)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:12px 0;overflow-wrap:anywhere}
+input,select,button,a.btn{display:block;width:100%;box-sizing:border-box;font:inherit;padding:11px;margin:6px 0;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+button,a.btn{background:var(--accent);color:var(--on);border:0;text-align:center;text-decoration:none}
+#msg{font-weight:600}
+</style></head><body><main>
+<h1>Biblioteky</h1>
+<p id="msg" role="status"></p>
+<div id="app">Chargement…</div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// Remplacez par VOS numéros mobile money et le nom du titulaire
+const NUMEROS={mvola:"034 14 249 68",orange:"032 48 515 00",airtel:""};
+const TITULAIRE="RAKOTOMALALA BenjENJAMINA/RAMAROFARA Genha Nelisse";
+const NOMS={mvola:"MVola",orange:"Orange Money",airtel:"Airtel Money"};
+const $=id=>document.getElementById(id);
+const dire=t=>$("msg").textContent=t;
+function el(tag,texte,props){const e=document.createElement(tag);if(texte)e.textContent=texte;Object.assign(e,props||{});return e}
+const champ=(ph,type="text")=>el("input","",{placeholder:ph,type,ariaLabel:ph});
+function carte(...x){const c=el("div","",{className:"card"});c.append(...x);return c}
+function bouton(t,action){const b=el("button",t,{type:"button"});b.onclick=async()=>{b.disabled=true;dire("");try{await action()}catch(e){dire("Erreur : "+e.message)}b.disabled=false};return b}
+const ok=r=>{if(r.error)throw r.error;return r.data};
+let sb;
+
+async function afficher(){
+  const {data:{session}}=await sb.auth.getSession();
+  const app=$("app");
+  const cours=ok(await sb.from("courses").select("*").order("subject"));
+  let admin=false,achats=[],fichiers=[];
+  if(session){
+    admin=ok(await sb.from("admins").select("user_id")).length>0;
+    achats=ok(await sb.from("purchases").select("*, courses(title,price_ar)").order("created_at",{ascending:false}));
+    fichiers=ok(await sb.from("course_files").select("*"));
+  }
+  app.replaceChildren();
+  if(!session){
+    const mail=champ("E-mail","email"),mdp=champ("Mot de passe (6 caractères minimum)","password");
+    const ids=()=>({email:mail.value.trim(),password:mdp.value});
+    app.append(carte(el("h2","Mon compte"),mail,mdp,
+      bouton("Se connecter",async()=>{ok(await sb.auth.signInWithPassword(ids()));await afficher()}),
+      bouton("Créer un compte",async()=>{const d=ok(await sb.auth.signUp(ids()));if(d.session)await afficher();else dire("Compte créé. Confirmez votre e-mail, puis connectez-vous.")})));
+  }else{
+    app.append(bouton("Se déconnecter",async()=>{ok(await sb.auth.signOut());await afficher()}),
+      bouton("Actualiser",afficher));
+  }
+  if(admin)panneauAdmin(app,achats);
+  app.append(el("h2","Cours"));
+  if(!cours.length)app.append(el("p","Aucun cours pour le moment."));
+  for(const c of cours){
+    const bloc=carte(el("strong",c.title),el("div",c.subject+", "+c.price_ar+" Ar"));
+    const f=fichiers.find(x=>x.course_id===c.id);
+    const mien=achats.filter(a=>a.course_id===c.id&&a.user_id===session?.user.id);
+    if(f&&f.video_id.startsWith("https://"))bloc.append(el("a","Télécharger la vidéo",{className:"btn",href:f.video_id,target:"_blank",rel:"noopener"}));
+    else if(mien.some(a=>a.status==="pending"))bloc.append(el("p","Paiement en cours de vérification."));
+    else if(mien.some(a=>a.status==="approved"))bloc.append(el("p","Paiement validé. La vidéo n'est pas encore disponible."));
+    else if(session){
+      if(mien.some(a=>a.status==="rejected"))bloc.append(el("p","Paiement refusé. Vérifiez la référence et réessayez."));
+      const zone=el("div");
+      for(const op in NOMS)bloc.append(bouton("Payer avec "+NOMS[op],async()=>formulaire(zone,c,op)));
+      bloc.append(zone);
+    }else bloc.append(el("p","Connectez-vous pour acheter ce cours."));
+    app.append(bloc);
+  }
+}
+
+function formulaire(zone,c,op){
+  const tel=champ("Votre numéro qui a payé","tel"),ref=champ("Référence de la transaction");
+  zone.replaceChildren(el("p","Envoyez "+c.price_ar+" Ar par "+NOMS[op]+" au "+NUMEROS[op]+" ("+TITULAIRE+"), puis saisissez la référence reçue par SMS."),tel,ref,
+    bouton("Envoyer pour vérification",async()=>{
+      if(!tel.value.trim()||!ref.value.trim())return dire("Remplissez les deux champs.");
+      ok(await sb.from("purchases").insert({course_id:c.id,operator:op,phone:tel.value.trim(),reference:ref.value.trim()}));
+      await afficher();dire("Demande envoyée.")}));
+}
+
+function panneauAdmin(app,achats){
+  app.append(el("h2","Paiements à vérifier"));
+  const attente=achats.filter(a=>a.status==="pending");
+  if(!attente.length)app.append(el("p","Aucun paiement en attente."));
+  for(const a of attente){
+    const decider=async status=>{ok(await sb.from("purchases").update({status}).eq("id",a.id));await afficher()};
+    app.append(carte(el("strong",a.courses.title+", "+a.courses.price_ar+" Ar"),
+      el("div",NOMS[a.operator]+", numéro "+a.phone),el("div","Référence : "+a.reference),
+      bouton("Valider (argent reçu)",()=>decider("approved")),bouton("Refuser",()=>decider("rejected"))));
+  }
+  const titre=champ("Titre du cours"),matiere=champ("Matière"),prix=champ("Prix en Ariary","number"),lien=champ("Lien de la vidéo (https://…)","url");
+  app.append(carte(el("h2","Ajouter un cours"),titre,matiere,prix,lien,
+    bouton("Ajouter",async()=>{
+      if(!titre.value.trim()||!matiere.value.trim()||!prix.value||!lien.value.startsWith("https://"))return dire("Remplissez les quatre champs, avec un lien https://.");
+      const c=ok(await sb.from("courses").insert({title:titre.value.trim(),subject:matiere.value.trim(),price_ar:Math.round(+prix.value)}).select().single());
+      ok(await sb.from("course_files").insert({course_id:c.id,video_id:lien.value.trim()}));
+      await afficher();dire("Cours ajouté.")})));
+}
+
+(async()=>{
+  try{sb=supabase.createClient("https://fyftqjrrfqakccgeupvd.supabase.co","sb_publishable_sUNzhl-7q5BxKh7sgqprkw_DVe-KOab");await afficher()}
+  catch(e){$("app").textContent="Impossible de charger. Vérifiez la connexion Internet. ("+e.message+")"}
+})();
+</script></body></html>
